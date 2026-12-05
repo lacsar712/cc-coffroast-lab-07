@@ -5,8 +5,17 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-DATA = Path(os.environ.get("COFFROAST_DATA") or "/data")
-DB_PATH = DATA / "coffroast.sqlite3"
+def _data_dir() -> Path:
+    # 调用时再读环境变量，保证测试用 monkeypatch 切换 COFFROAST_DATA 后落到隔离库
+    return Path(os.environ.get("COFFROAST_DATA") or "/data")
+
+
+def _db_path() -> Path:
+    return _data_dir() / "coffroast.sqlite3"
+
+
+DATA = _data_dir()
+DB_PATH = _db_path()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS green_bean(
@@ -86,6 +95,7 @@ CREATE TABLE IF NOT EXISTS moisture_recheck(
   created_at TEXT,
   updated_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_moisture_recheck_batch ON moisture_recheck(batch_no);
 CREATE TABLE IF NOT EXISTS pack_seal(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   pack_no TEXT NOT NULL,
@@ -115,8 +125,9 @@ def now_iso() -> str:
 
 
 def connect() -> sqlite3.Connection:
-    DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    path = _db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     return conn
 

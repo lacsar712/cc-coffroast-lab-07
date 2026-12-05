@@ -2,6 +2,7 @@
 """咖啡烘焙曲线台 · 含水复测（渥堆/F0/扣留匣/放行证/轧染/切向/波美 禁同骨）。"""
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 from db import audit, connect, now_iso
@@ -28,6 +29,24 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         raise ValueError("moist_no不能为空")
     if data.get("batch_no") in (None, ""):
         raise ValueError("batch_no不能为空")
+
+    # 本闸只收"杯测未过禁含水复测"：联读色泽杯测过关态，未过/无测即拒，拒因停在含水条。
+    from services.roast_gate import moisture_gate
+    decision = moisture_gate(str(data.get("batch_no")))
+    if not decision.get("allowed"):
+        raise ValueError(
+            "杯测未过，禁止登含水复测：" + str(decision.get("reason") or "色泽杯测未过")
+        )
+
+    # 同窗复测不得双落：同一烘焙批只许一条正式含水复测行（应用层先挡，库层唯一索引兜底竞态）。
+    with connect() as guard:
+        dup = guard.execute(
+            "SELECT id FROM moisture_recheck WHERE batch_no=? LIMIT 1",
+            (data.get("batch_no"),),
+        ).fetchone()
+    if dup:
+        raise ValueError("该烘焙批已登记含水复测，禁止同窗重复登记")
+
     if data.get("pct") in (None, ""):
         raise ValueError("pct不能为空")
     if data.get("status") in (None, ""):
@@ -39,13 +58,17 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     cols = ['moist_no', 'batch_no', 'pct', 'status', 'note', 'actor', 'created_at', 'updated_at']
     values = [data.get(c) for c in cols]
     ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO moisture_recheck (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
+    try:
+        with connect() as conn:
+            cur = conn.execute(
+                "INSERT INTO moisture_recheck (" + ", ".join(cols) + ") VALUES (" + ph + ")",
+                values,
+            )
+            conn.commit()
+            item_id = int(cur.lastrowid)
+    except sqlite3.IntegrityError as e:
+        # 并发双请求：唯一索引兜底，把库错误翻译成业务拒因，不裸穿 IntegrityError
+        raise ValueError("该烘焙批已登记含水复测，并发登记已被唯一约束拒绝") from e
     audit("moisture_recheck", item_id, "create", "含水复测写入", actor)
     item = get_item(item_id)
     if not item:

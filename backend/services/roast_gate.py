@@ -5,6 +5,45 @@ from typing import Any
 from db import connect
 
 
+def moisture_gate(batch_no: str) -> dict[str, Any]:
+    """含水复测放行判定（与 moistures_svc 写口同一口径，杜绝灯/册分裂）。
+
+    本闸只收"杯测未过禁含水复测"：该批杯测未落入已过集合即拒。
+    无杯测册按"禁跳过无测"处理，同样不放行。
+    """
+    from services import cups_svc
+
+    batch_no = (batch_no or "").strip()
+    if not batch_no:
+        return {
+            "batch_no": "",
+            "allowed": False,
+            "cup_status": None,
+            "reason": "缺少烘焙批引用，无法联读杯测",
+        }
+    cup_status = cups_svc.latest_status(batch_no)
+    if cup_status is None:
+        return {
+            "batch_no": batch_no,
+            "allowed": False,
+            "cup_status": None,
+            "reason": "杯测册无该批记录，禁跳过无测登含水",
+        }
+    if not cups_svc.is_cup_passed(batch_no):
+        return {
+            "batch_no": batch_no,
+            "allowed": False,
+            "cup_status": cup_status,
+            "reason": f"色泽杯测未过（{cup_status}），禁止登含水复测",
+        }
+    return {
+        "batch_no": batch_no,
+        "allowed": True,
+        "cup_status": cup_status,
+        "reason": "杯测已过，可登含水复测",
+    }
+
+
 def snapshot(ref: str = "") -> dict[str, Any]:
     with connect() as conn:
         packs = {
@@ -19,7 +58,16 @@ def snapshot(ref: str = "") -> dict[str, Any]:
         }
     out = {k: [dict(r) for r in rows] for k, rows in packs.items()}
     checks = []
+    gate_decision = moisture_gate(ref) if ref else None
     for k, rows in out.items():
+        # 含水灯不再只看"有没有行"，而是联读杯测过关态：未过即红、带拒因。
+        if k == "moistures" and gate_decision is not None:
+            ok = bool(gate_decision["allowed"])
+            detail = gate_decision["reason"]
+            if ref:
+                detail += f" · 引用={ref}"
+            checks.append({"title": k, "ok": ok, "detail": detail})
+            continue
         ok = bool(rows)
         checks.append({
             "title": k,

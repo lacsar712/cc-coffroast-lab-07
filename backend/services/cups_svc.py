@@ -6,6 +6,36 @@ from typing import Any
 
 from db import audit, connect, now_iso
 
+# 色泽杯测"过关"档：只有这些状态才算杯测已过，可解锁下游含水复测。
+# 失败/待测/未测等一律视为未过（见 roast_gate.moisture_gate）。
+PASS_STATUSES = ("已完成", "正式", "已签发", "已封")
+
+
+def passed_batches() -> set[str]:
+    """杯测已过集合：存在任一过关记录的烘焙批。未过批被剔出。"""
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT batch_no FROM cup_color WHERE status IN ({})".format(
+                ", ".join("?" for _ in PASS_STATUSES)
+            ),
+            PASS_STATUSES,
+        ).fetchall()
+    return {r["batch_no"] for r in rows}
+
+
+def latest_status(batch_no: str) -> str | None:
+    """该烘焙批最新一条杯测的状态；无杯测册返回 None（禁跳过无测）。"""
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT status FROM cup_color WHERE batch_no=? ORDER BY id DESC LIMIT 1",
+            (batch_no,),
+        ).fetchone()
+    return row["status"] if row else None
+
+
+def is_cup_passed(batch_no: str) -> bool:
+    return batch_no in passed_batches()
+
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
